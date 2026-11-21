@@ -47,6 +47,8 @@ type APIService struct {
 	WorkloadMutex      *sync.RWMutex
 	BenchmarkReady     *atomic.Bool
 	StorageReportState *atomic.Int32
+	RemovalPending     *atomic.Bool
+	WorkContext        context.Context
 }
 
 func (s APIService) WebService() *web.Service {
@@ -330,6 +332,10 @@ func (s APIService) machineTokenAuthMiddleware(next http.Handler) http.Handler {
 	configured := strings.TrimSpace(s.MachineAuthData.MachineToken) != ""
 
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if s.RemovalPending != nil && s.RemovalPending.Load() && r.URL.Path != "/connector/remove" {
+			http.Error(w, "machine removal is in progress", http.StatusServiceUnavailable)
+			return
+		}
 		// Model Runner inference is the rented workload data plane. The gateway
 		// forwards a rent's public port to this path and cannot attach the
 		// machine control token. Keep every control-plane route authenticated.
@@ -353,6 +359,12 @@ func isModelRunnerInferencePath(path string) bool {
 }
 
 func (s APIService) ReportHealth() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	return s.ReportHealthContext(ctx)
+}
+
+func (s APIService) ReportHealthContext(ctx context.Context) error {
 	type healthPayload struct {
 		ConnectorVersion       string                `json:"connector_version,omitempty"`
 		ConnectorStatus        string                `json:"connector_status,omitempty"`
@@ -374,7 +386,7 @@ func (s APIService) ReportHealth() error {
 		return fmt.Errorf("marshal health payload: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", s.APIAddr+"/machines/health", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.APIAddr+"/machines/health", bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("create request: %w", err)
 	}
@@ -387,6 +399,9 @@ func (s APIService) ReportHealth() error {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusNoContent {
 		body, _ := io.ReadAll(resp.Body)
+		if controlErr := machineControlError(resp.StatusCode, body); controlErr != nil {
+			return controlErr
+		}
 		return fmt.Errorf("unexpected status code: %d: %s", resp.StatusCode, string(body))
 	}
 	if s.storageNeedsSpecsRefresh(payload.DockerStorage) {
@@ -469,6 +484,7 @@ func (s APIService) ConnectorUpdate(ctx context.Context, input ConnectorUpdateIn
 
 type ConnectorRemoveInput struct {
 	MachineID         string `json:"machine_id"`
+	RemovalID         string `json:"removal_id,omitempty"`
 	Reason            string `json:"reason"`
 	RequestedByUserID int64  `json:"requested_by_user_id"`
 }

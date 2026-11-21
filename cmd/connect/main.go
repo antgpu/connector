@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -89,13 +90,20 @@ func main() {
 }
 
 func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error {
+	marker, err := readRemovalMarker()
+	if err != nil {
+		return fmt.Errorf("read connector removal marker: %w", err)
+	}
+	authData, authErr := getMachineAuthData()
+	hasMachineAuth := authData != nil && authData.MachineID != "" && authData.MachineToken != ""
+	markerApplies := marker != nil && (!hasMachineAuth || marker.MachineID == authData.MachineID)
 	tokenOverride := strings.TrimSpace(opts.Token)
 	if tokenOverride != "" {
 		hasLocalState, err := hasPersistedEnrollmentState()
 		if err != nil {
 			return fmt.Errorf("check persisted enrollment state: %w", err)
 		}
-		if isManagedServiceRuntime(opts) && hasLocalState {
+		if isManagedServiceRuntime(opts) && hasLocalState && !markerApplies {
 			log.Printf("connect: ignoring persisted service enrollment token because local state already exists")
 			tokenOverride = ""
 			if err := clearPersistedServiceEnrollmentToken(opts); err != nil {
@@ -105,12 +113,13 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 			if err := resetEnrollmentStateForTokenOverride(); err != nil {
 				return fmt.Errorf("prepare token override enrollment state: %w", err)
 			}
+			authData = nil
+			authErr = nil
 		}
 	}
 
-	authData, err := getMachineAuthData()
-	if err != nil {
-		return fmt.Errorf("getting machine auth data: %w", err)
+	if authErr != nil {
+		return fmt.Errorf("getting machine auth data: %w", authErr)
 	}
 	if isManagedServiceRuntime(opts) && authData != nil {
 		if err := clearPersistedServiceEnrollmentToken(opts); err != nil {
@@ -118,36 +127,35 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 		}
 	}
 
+	workCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
 	apiService := api.APIService{
-		APIAddr:       APIAddr,
-		DockerService: internaldocker.NewService(),
-		StateDir:      opts.StateDir,
-		Provisioning:  api.NewProvisioningManager(),
+		APIAddr:        APIAddr,
+		DockerService:  internaldocker.NewService(),
+		StateDir:       opts.StateDir,
+		Provisioning:   api.NewProvisioningManager(),
+		RemovalPending: &atomic.Bool{},
+		WorkContext:    workCtx,
 	}
 	var removeOnce sync.Once
 	apiService.OnConnectorRemove = func(input api.ConnectorRemoveInput) {
 		removeOnce.Do(func() {
-			log.Printf("connector remove: requested machine_id=%s reason=%s requested_by_user_id=%d", strings.TrimSpace(input.MachineID), strings.TrimSpace(input.Reason), input.RequestedByUserID)
-
-			stopCtx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
-			stopResult, err := apiService.DockerService.StopAllManagedContainers(stopCtx, 20*time.Second)
-			cancel()
-			if err != nil {
-				log.Printf("connector remove: stop managed containers warning: %v", err)
-			} else {
-				log.Printf("connector remove: stopped %d managed containers", len(stopResult.Stopped))
-				for _, warning := range stopResult.Warnings {
-					log.Printf("connector remove: stop managed container warning: %s", warning)
-				}
-			}
-
-			if err := cleanupConnectorLocalState(opts); err != nil {
-				log.Printf("connector remove: cleanup warning: %v", err)
-			}
+			apiService.RemovalPending.Store(true)
+			cancelWork()
+			finishConnectorRemoval(opts, apiService, input)
 			if requestShutdown != nil {
 				requestShutdown()
 			}
 		})
+	}
+	if markerApplies && tokenOverride == "" {
+		if hasMachineAuth {
+			apiService.MachineAuthData = *authData
+			apiService.OnConnectorRemove(*marker)
+		} else {
+			log.Printf("connector is stopped; use a fresh enrollment token to register")
+		}
+		return nil
 	}
 	tunnelRuntime := api.NewTunnelRuntime(api.DefaultSystemPortMappings())
 	apiService.TunnelRuntime = tunnelRuntime
@@ -209,12 +217,34 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 
 	sendConnectorLog("info", "enroll", "connector startup started", map[string]any{"first_connect": initialConnectToken != ""})
 	if err := loadOrFetchConnectionConfig(connCfg, &apiService, initialConnectToken); err != nil {
+		var removed *api.MachineRemovedError
+		if errors.As(err, &removed) && authData != nil && removed.Notice.MachineID == authData.MachineID {
+			apiService.OnConnectorRemove(removed.Notice)
+			return nil
+		}
+		if initialConnectToken != "" && (errors.Is(err, api.ErrEnrollmentTokenRejected) || errors.As(err, &removed)) {
+			log.Printf("connector enrollment rejected; use a fresh enrollment token to register")
+			if markerErr := writeRemovalMarker(api.ConnectorRemoveInput{Reason: "enrollment_token_rejected"}); markerErr != nil {
+				log.Printf("connector: save enrollment rejection: %v", markerErr)
+			}
+			if isManagedServiceRuntime(opts) {
+				if clearErr := clearPersistedServiceEnrollmentToken(opts); clearErr != nil {
+					log.Printf("connector: clear rejected enrollment token: %v", clearErr)
+				}
+			}
+			return nil
+		}
 		phase := "config"
 		if initialConnectToken != "" {
 			phase = "enroll"
 		}
 		sendConnectorLog("error", phase, fmt.Sprintf("connector configuration failed: %v", err), nil)
 		return err
+	}
+	if marker != nil {
+		if err := removeIfExists(removalMarkerPath); err != nil {
+			log.Printf("connector: clear previous removal marker: %v", err)
+		}
 	}
 	connectorLogToken = apiService.MachineAuthData.MachineToken
 	if initialConnectToken != "" {
@@ -408,6 +438,7 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 		Handler:           apiService.WebService(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       60 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return workCtx },
 	}
 
 	errCh := make(chan error, 8)
@@ -427,7 +458,15 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 		defer ticker.Stop()
 
 		for {
-			if err := apiService.ReportHealth(); err != nil {
+			healthCtx, cancelHealth := context.WithTimeout(workCtx, 15*time.Second)
+			err := apiService.ReportHealthContext(healthCtx)
+			cancelHealth()
+			if err != nil {
+				var removed *api.MachineRemovedError
+				if errors.As(err, &removed) && removed.Notice.MachineID == apiService.MachineAuthData.MachineID {
+					apiService.OnConnectorRemove(removed.Notice)
+					return nil
+				}
 				log.Printf("report health: %v", err)
 				connectorUpdater.SetDisconnected("health_report_failed")
 			} else {
@@ -437,7 +476,7 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 			}
 
 			select {
-			case <-ctx.Done():
+			case <-workCtx.Done():
 				return nil
 			case <-ticker.C:
 			}
@@ -445,7 +484,7 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 	})
 
 	if benchmarkManaged {
-		startManaged(&wg, errCh, "benchmark scheduler", func() error { return runBenchmarkScheduler(ctx, &apiService) })
+		startManaged(&wg, errCh, "benchmark scheduler", func() error { return runBenchmarkScheduler(workCtx, &apiService) })
 	}
 	startManaged(&wg, errCh, "storage diagnostic", func() error { return runStorageDiagnostic(ctx, &apiService) })
 	startManaged(&wg, errCh, "specs refresher", func() error {
@@ -467,7 +506,7 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 	if shouldRunAutoUpdater(opts) {
 		startManaged(&wg, errCh, "connector updater", func() error {
 			if opts.TestAutoUpdate {
-				updateCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+				updateCtx, cancel := context.WithTimeout(workCtx, 6*time.Minute)
 				result, err := connectorUpdater.RequestUpdate(updateCtx, updater.Request{Force: true})
 				cancel()
 				if err != nil {
@@ -481,7 +520,7 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 			lastError := ""
 
 			for {
-				updateCtx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+				updateCtx, cancel := context.WithTimeout(workCtx, 6*time.Minute)
 				_, err := connectorUpdater.Poll(updateCtx)
 				cancel()
 				if err != nil {
@@ -495,7 +534,7 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 				delay = nextUpdaterPollDelay(delay, err != nil)
 				timer := time.NewTimer(delay)
 				select {
-				case <-ctx.Done():
+				case <-workCtx.Done():
 					timer.Stop()
 					return nil
 				case <-timer.C:
@@ -910,6 +949,10 @@ func loadOrFetchConnectionConfig(connCfg *nebulaConfig.C, apiService *api.APISer
 			return nil
 		}
 
+		var removed *api.MachineRemovedError
+		if errors.As(err, &removed) {
+			return err
+		}
 		if _, statErr := os.Stat(TunnelConfigPath); statErr == nil {
 			log.Printf("get machine config failed, using local %s: %v", TunnelConfigPath, err)
 			connCfg.Load(TunnelConfigPath)

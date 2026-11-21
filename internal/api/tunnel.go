@@ -174,6 +174,9 @@ func (s APIService) FetchConnectionConfig(token string) (MachineEnrollConnectOut
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		if controlErr := machineControlError(resp.StatusCode, body); controlErr != nil {
+			return output, controlErr
+		}
 		return output, fmt.Errorf("non-OK status code: %d\nresponse Body: %s", resp.StatusCode, body)
 	}
 
@@ -217,6 +220,9 @@ func (s APIService) GetMachineConnectionConfigContext(ctx context.Context, force
 	}
 
 	if resp.StatusCode != http.StatusOK {
+		if controlErr := machineControlError(resp.StatusCode, body); controlErr != nil {
+			return output, controlErr
+		}
 		return output, fmt.Errorf("non-OK status code: %d", resp.StatusCode)
 	}
 

@@ -11,6 +11,18 @@ import (
 	"golang.org/x/sys/windows/svc/mgr"
 )
 
+func publishRemovalMarker(staged string) error {
+	from, err := windows.UTF16PtrFromString(staged)
+	if err != nil {
+		return err
+	}
+	to, err := windows.UTF16PtrFromString(removalMarkerPath)
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(from, to, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+}
+
 func cleanupConnectorPlatformHooks(opts runtimeOptions) error {
 	serviceName := strings.TrimSpace(opts.ServiceName)
 	if serviceName == "" {

@@ -28,7 +28,7 @@ func prepareStateWorkingDir(opts runtimeOptions) error {
 	if err := os.Chdir(absDir); err != nil {
 		return fmt.Errorf("chdir state dir %q: %w", absDir, err)
 	}
-	for _, path := range []string{MachineAuthPath, TunnelConfigPath, "connect.log"} {
+	for _, path := range []string{MachineAuthPath, TunnelConfigPath, "connect.log", removalMarkerPath} {
 		if err := secureExistingStateFile(path); err != nil {
 			return err
 		}

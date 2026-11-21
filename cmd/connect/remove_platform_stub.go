@@ -10,6 +10,18 @@ import (
 	"strings"
 )
 
+func publishRemovalMarker(staged string) error {
+	if err := os.Rename(staged, removalMarkerPath); err != nil {
+		return err
+	}
+	dir, err := os.Open(filepath.Dir(removalMarkerPath))
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
 func cleanupConnectorPlatformHooks(opts runtimeOptions) error {
 	if strings.TrimSpace(os.Getenv("INVOCATION_ID")) == "" {
 		return nil

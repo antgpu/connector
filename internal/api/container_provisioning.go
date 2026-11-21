@@ -148,7 +148,11 @@ func (s APIService) ContainerCreateFromTemplateAsync(ctx context.Context, input 
 	now := time.Now().UTC().Format(time.RFC3339)
 	op := ProvisioningOperation{ID: uuid.NewString(), Status: "queued", Message: "queued for image pull", CreatedAt: now, UpdatedAt: now}
 	manager.put(op)
-	pullCtx, cancel := context.WithTimeout(context.Background(), 45*time.Minute)
+	parent := s.WorkContext
+	if parent == nil {
+		parent = context.Background()
+	}
+	pullCtx, cancel := context.WithTimeout(parent, 45*time.Minute)
 	manager.registerCancel(op.ID, cancel)
 	output.Operation = op
 	go func() {
