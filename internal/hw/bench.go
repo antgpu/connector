@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	cudaNativeBenchImageTag = "docker.io/antgpu/connect-bench-nvidia-cuda@sha256:912a2e34cfd5e976ae7afa70d7ac66640c536d8369a705c1def976fb94a4d96c"
+	cudaNativeBenchImageTag = "docker.io/antgpu/connect-bench-nvidia-cuda@sha256:e02aa0335d736f8d042be3aa8cfa49d1674c4b2cec18edfbaabe42edbd87f066"
 	cudaNativeBenchDir      = "bench/nvidia-cuda"
 	benchResultPrefix       = "BENCH_RESULT="
 )
