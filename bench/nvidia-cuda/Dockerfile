@@ -15,6 +15,7 @@ COPY bench.cu /src/bench.cu
 RUN mkdir -p /out && nvcc -O3 -std=c++17 \
     -I/opt/cutlass/include \
     -I/opt/cutlass/tools/util/include \
+    -gencode=arch=compute_70,code=sm_70 \
     -gencode=arch=compute_75,code=sm_75 \
     -gencode=arch=compute_80,code=sm_80 \
     -gencode=arch=compute_86,code=sm_86 \

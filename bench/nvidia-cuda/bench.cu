@@ -64,6 +64,14 @@ using CutlassFp16TensorGemm = cutlass::gemm::device::Gemm<
     8,
     8>;
 
+using CutlassVoltaFp16TensorGemm = cutlass::gemm::device::Gemm<
+    cutlass::half_t, cutlass::layout::RowMajor,
+    cutlass::half_t, cutlass::layout::RowMajor,
+    float, cutlass::layout::RowMajor,
+    float,
+    cutlass::arch::OpClassTensorOp,
+    cutlass::arch::Sm70>;
+
 static std::string cutlass_status(cutlass::Status status) {
     switch (status) {
     case cutlass::Status::kSuccess: return "success";
@@ -727,6 +735,14 @@ static double tensor_flops_per_step(const GPUTensorConfig &cfg) {
     return 2.0 * (double)cfg.m * (double)cfg.n * (double)cfg.k;
 }
 
+__global__ void fill_tensor_input(cutlass::half_t *data, size_t count, float value) {
+    const cutlass::half_t input(value);
+    for (size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count; i += gridDim.x * blockDim.x) {
+        data[i] = input;
+    }
+}
+
+template <typename TensorGemm>
 static GPUTensorDeviceResult run_gpu_tensor_device(int index, const GPUTensorConfig &cfg) {
     GPUTensorDeviceResult r;
     r.index = index;
@@ -752,12 +768,22 @@ static GPUTensorDeviceResult run_gpu_tensor_device(int index, const GPUTensorCon
         if (d_c) cudaFree(d_c);
         return r;
     }
-    cudaMemset(d_a, 1, a_bytes);
-    cudaMemset(d_b, 2, b_bytes);
-    cudaMemset(d_c, 0, c_bytes);
+    // Integral inputs keep the reference dot product exact in FP32.
+    fill_tensor_input<<<256, 256>>>(d_a, a_count, 1.0f);
+    err = cudaGetLastError();
+    if (err == cudaSuccess) {
+        fill_tensor_input<<<256, 256>>>(d_b, b_count, 2.0f);
+        err = cudaGetLastError();
+    }
+    if (err == cudaSuccess) err = cudaMemset(d_c, 0, c_bytes);
+    if (err != cudaSuccess) {
+        r.error = "initialize_input: " + cuda_error(err);
+        cudaFree(d_a); cudaFree(d_b); cudaFree(d_c);
+        return r;
+    }
 
-    CutlassFp16TensorGemm gemm_op;
-    CutlassFp16TensorGemm::Arguments gemm_args(
+    TensorGemm gemm_op;
+    typename TensorGemm::Arguments gemm_args(
         cutlass::gemm::GemmCoord(cfg.m, cfg.n, cfg.k),
         {d_a, cfg.k},
         {d_b, cfg.n},
@@ -783,6 +809,17 @@ static GPUTensorDeviceResult run_gpu_tensor_device(int index, const GPUTensorCon
     err = cudaDeviceSynchronize();
     if (err != cudaSuccess) {
         r.error = "warmup_sync: " + cuda_error(err);
+        cudaFree(d_a); cudaFree(d_b); cudaFree(d_c);
+        return r;
+    }
+
+    float result = 0.0f;
+    err = cudaMemcpy(&result, d_c, sizeof(result), cudaMemcpyDeviceToHost);
+    const float expected = 2.0f * cfg.k;
+    if (err != cudaSuccess || result != expected) {
+        r.error = err == cudaSuccess
+            ? "incorrect_tensor_result: got " + std::to_string(result) + ", expected " + std::to_string(expected)
+            : "read_tensor_result: " + cuda_error(err);
         cudaFree(d_a); cudaFree(d_b); cudaFree(d_c);
         return r;
     }
@@ -840,7 +877,9 @@ static GPUTensorResult run_gpu_tensor(const std::vector<DeviceResult> &devices, 
 
     bool any_error = false;
     for (const auto &d : devices) {
-        GPUTensorDeviceResult dev = run_gpu_tensor_device(d.index, cfg);
+        GPUTensorDeviceResult dev = d.major == 7 && d.minor == 0
+            ? run_gpu_tensor_device<CutlassVoltaFp16TensorGemm>(d.index, cfg)
+            : run_gpu_tensor_device<CutlassFp16TensorGemm>(d.index, cfg);
         if (dev.status != "success") {
             any_error = true;
             if (!r.error.empty()) r.error += "; ";
