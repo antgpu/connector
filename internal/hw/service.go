@@ -33,6 +33,7 @@ type SystemSpecs struct {
 	GPUWorkload         map[string]any      `json:"gpu_workload,omitempty"`
 	GPUTensor           map[string]any      `json:"gpu_tensor,omitempty"`
 	ComputeAPIs         []string            `json:"compute_apis"`
+	CUDADriverVersion   string              `json:"cuda_driver_version,omitempty"`
 	GPUFetchErr         string              `json:"gpu_fetch_error"`
 	BenchFetchErr       string              `json:"bench_fetch_error"`
 
@@ -92,6 +93,9 @@ func FetchSpecs() *SystemSpecs {
 	if err := FetchGPUInfo(specs); err != nil {
 		specs.GPUFetchErr = err.Error()
 		log.Println(err)
+	}
+	if len(specs.RentableGPUs) > 0 {
+		specs.CUDADriverVersion = fetchCUDADriverVersion()
 	}
 	if err := FetchCPUInfo(specs); err != nil {
 		specs.CPUFetchErr = err.Error()
