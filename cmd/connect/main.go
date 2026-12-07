@@ -289,6 +289,18 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 
 	runHostPreflight(ctx, &apiService, connectorUpdater)
 
+	reportTunnelDiagnostic := func(ctx context.Context, fields map[string]any) {
+		err := apiService.SendConnectorLog(ctx, connectorLogToken, api.ConnectorLogInput{
+			Phase:            "tunnel-diagnostic",
+			Message:          "Nebula lighthouse handshake diagnostic",
+			Fields:           fields,
+			ConnectorVersion: AppVersion,
+		})
+		if err != nil {
+			log.Printf("connector tunnel diagnostic upload: %v", err)
+		}
+	}
+
 	log.Println("Connecting to platform...")
 
 	tunnelConnected := false
@@ -299,7 +311,7 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 		tunnelDone = make(chan error, 1)
 
 		go func() {
-			tunnelDone <- api.TunnelConnect(ctx, connCfg, l, tunnelRuntime, tunnelStarted)
+			tunnelDone <- api.TunnelConnect(ctx, connCfg, l, tunnelRuntime, tunnelStarted, reportTunnelDiagnostic)
 		}()
 
 		select {

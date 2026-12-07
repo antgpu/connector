@@ -279,7 +279,7 @@ func nebulaMTU() int {
 	return parsed
 }
 
-func TunnelConnect(ctx context.Context, connCfg *nebulaConfig.C, l *logrus.Logger, runtime *TunnelRuntime, started chan struct{}) error {
+func TunnelConnect(ctx context.Context, connCfg *nebulaConfig.C, l *logrus.Logger, runtime *TunnelRuntime, started chan struct{}, reportDiagnostic func(context.Context, map[string]any)) error {
 	err := configurer.ApplyListen(connCfg, defaultNebulaListenAddr)
 	if err != nil {
 		return fmt.Errorf("apply listen params: %w", err)
@@ -329,6 +329,9 @@ func TunnelConnect(ctx context.Context, connCfg *nebulaConfig.C, l *logrus.Logge
 
 	if runtime != nil {
 		runtime.SetReady(connCfg, pfService, initialMappings)
+	}
+	if reportDiagnostic != nil {
+		startLighthouseDiagnostic(ctx, connCfg, l, ctrl, reportDiagnostic)
 	}
 
 	if started != nil {
