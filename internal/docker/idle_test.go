@@ -13,10 +13,44 @@ import (
 	"time"
 
 	protocol "github.com/antgpu/connector-protocol"
+	"github.com/docker/docker/api/types/filters"
 	"github.com/docker/docker/client"
 )
 
 const fixtureIdleID = "cd60673e-2495-42f8-aad7-31e936b7ecb4"
+
+func TestIdleWorkloadCheckUsesRentalManagedFilter(t *testing.T) {
+	for _, tc := range []struct {
+		name, filteredContainers string
+		blocked                  bool
+	}{
+		{"provider workload excluded", `[]`, false},
+		{"managed workload blocks", `[{"Id":"managed","State":"running"}]`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				f, err := filters.FromJSON(r.URL.Query().Get("filters"))
+				labels := f.Get("label")
+				if err != nil || r.Method != http.MethodGet || !strings.HasSuffix(r.URL.Path, "/containers/json") ||
+					r.URL.Query().Get("all") == "1" || len(labels) != 1 || labels[0] != "managed-by=template-manager" {
+					t.Errorf("unexpected Docker workload check: %s %s", r.Method, r.URL)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprint(w, tc.filteredContainers)
+			}))
+			defer server.Close()
+			cli, err := client.NewClientWithOpts(client.WithHost(strings.Replace(server.URL, "http://", "tcp://", 1)), client.WithVersion("1.47"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer cli.Close()
+			err = checkIdleManagedWorkloads(t.Context(), cli)
+			if (tc.blocked && !errors.Is(err, ErrIdleConflict)) || (!tc.blocked && err != nil) {
+				t.Fatalf("workload check returned %v, want blocked=%t", err, tc.blocked)
+			}
+		})
+	}
+}
 
 func idleFixtureDocker(t *testing.T, exists bool, owner string) (*Service, *atomic.Bool, *atomic.Int32) {
 	t.Helper()

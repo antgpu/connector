@@ -19,6 +19,7 @@ import (
 	"github.com/antgpu/connector/internal/securefs"
 	pkgdocker "github.com/antgpu/connector/pkg/docker"
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/docker/client"
 	"github.com/docker/docker/errdefs"
 )
 
@@ -195,12 +196,8 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 		return "", err
 	}
 	defer cli.Close()
-	running, err := cli.ContainerList(launch, container.ListOptions{})
-	if err != nil {
+	if err := checkIdleManagedWorkloads(launch, cli); err != nil {
 		return "", err
-	}
-	if len(running) > 0 {
-		return "", fmt.Errorf("%w: another Docker workload is running", ErrIdleConflict)
 	}
 	if existing, err := s.idleContainer(launch, id); err != nil || existing != nil {
 		return "", fmt.Errorf("check for existing idle container: %w", errors.Join(err, ErrIdleConflict))
@@ -208,13 +205,9 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 	containerID, err := pkgdocker.LaunchContainerWithOptions(launch, t, nil, pkgdocker.LaunchOptions{
 		IdleAllocationID: id,
 		BeforeCreate: func() error {
-			// A provider workload may have started while Docker pulled the image.
-			running, err := cli.ContainerList(launch, container.ListOptions{})
-			if err != nil {
+			// Recheck platform-managed workloads after the image pull.
+			if err := checkIdleManagedWorkloads(launch, cli); err != nil {
 				return err
-			}
-			if len(running) != 0 {
-				return fmt.Errorf("%w: another Docker workload started during image pull", ErrIdleConflict)
 			}
 			if err := allowIdleCreate(launch, id); err != nil {
 				return err
@@ -229,6 +222,17 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 		return "", err
 	}
 	return containerID, writeIdle(path, idleRecord{"active", expires, containerID})
+}
+
+func checkIdleManagedWorkloads(ctx context.Context, cli *client.Client) error {
+	running, err := pkgdocker.ListContainers(ctx, cli, false, nil)
+	if err != nil {
+		return fmt.Errorf("check idle capacity against managed workloads: %w", err)
+	}
+	if len(running) != 0 {
+		return fmt.Errorf("%w: another AntGPU-managed Docker workload is running", ErrIdleConflict)
+	}
+	return nil
 }
 
 func (s *Service) idleContainer(ctx context.Context, id string) (*container.InspectResponse, error) {
