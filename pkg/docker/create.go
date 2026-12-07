@@ -122,6 +122,8 @@ func LaunchContainer(ctx context.Context, t docker.Template) (string, error) {
 // LaunchContainerWithProgress creates and starts a container while forwarding
 // Docker pull progress. The callback must return quickly.
 type LaunchOptions struct {
+	IdleAllocationID          string
+	BeforeCreate              func() error
 	RentID                    string
 	StorageSafetyReserveBytes uint64
 }
@@ -209,6 +211,9 @@ func LaunchContainerWithOptions(ctx context.Context, t docker.Template, onProgre
 	if imageOwned {
 		labels["antgpu.image_owned"] = "true"
 	}
+	if options.IdleAllocationID != "" {
+		labels["antgpu.idle_allocation_id"] = options.IdleAllocationID
+	}
 	if options.RentID != "" {
 		labels["antgpu.rent_id"] = options.RentID
 	}
@@ -295,7 +300,9 @@ func LaunchContainerWithOptions(ctx context.Context, t docker.Template, onProgre
 			}
 		}
 	}
-	ensureSSHLoopbackPortBinding(exposedPorts, portBindings)
+	if options.IdleAllocationID == "" {
+		ensureSSHLoopbackPortBinding(exposedPorts, portBindings)
+	}
 
 	// 9. Настройки HostConfig
 	hostConfig.PortBindings = portBindings
@@ -316,7 +323,19 @@ func LaunchContainerWithOptions(ctx context.Context, t docker.Template, onProgre
 
 	// 11. Создание контейнера
 	// Имя контейнера берётся из TemplateName (если пустое, Docker сгенерирует сам)
-	resp, err := cli.ContainerCreate(ctx, config, hostConfig, nil, nil, "")
+	name := ""
+	if options.IdleAllocationID != "" {
+		name = "antgpu-idle-" + options.IdleAllocationID
+	}
+	if options.BeforeCreate != nil {
+		if err := options.BeforeCreate(); err != nil {
+			if scriptHostPath != "" {
+				_ = os.Remove(scriptHostPath)
+			}
+			return "", fmt.Errorf("record container launch intent: %w", err)
+		}
+	}
+	resp, err := cli.ContainerCreate(ctx, config, hostConfig, nil, nil, name)
 	if err != nil {
 		// В случае ошибки создания контейнера удаляем созданный скрипт
 		if scriptHostPath != "" {

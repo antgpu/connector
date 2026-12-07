@@ -444,6 +444,10 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 	errCh := make(chan error, 8)
 	var wg sync.WaitGroup
 
+	startManaged(&wg, errCh, "idle allocation expiry", func() error {
+		apiService.DockerService.SweepIdle(ctx, apiService.StateDir)
+		return nil
+	})
 	startManaged(&wg, errCh, "api server", func() error {
 		log.Printf("listening on %s", server.Addr)
 		err := server.ListenAndServe()

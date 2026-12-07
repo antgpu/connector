@@ -73,6 +73,8 @@ func (s APIService) WebService() *web.Service {
 		// Raw chi handlers do not inherit swaggest's Wrap middleware. Keep this
 		// explicit: its gzip wrapper buffers SSE instead of flushing live events.
 		r.Handle("/containers/{container_id}/runtime/*", s.machineTokenAuthMiddleware(http.HandlerFunc(s.ContainerRuntimeProxy)))
+		r.With(s.machineTokenAuthMiddleware).Put("/idle-allocations/{id}", s.startIdle)
+		r.With(s.machineTokenAuthMiddleware).Delete("/idle-allocations/{id}", s.releaseIdle)
 		r.Handle("/runtime/dmr/*", s.machineTokenAuthMiddleware(http.HandlerFunc(s.DMRRuntimeProxy)))
 		createFromTemplateInteractor := usecase.NewInteractor(s.ContainerCreateFromTemplate)
 		createFromTemplateInteractor.SetTags("Containers")
