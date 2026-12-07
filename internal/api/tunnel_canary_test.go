@@ -1,10 +1,15 @@
 package api
 
 import (
+	"io"
 	"testing"
 
+	tunnelcert "github.com/mintyleaf/tunnel/pkg/cert"
+	"github.com/mintyleaf/tunnel/pkg/configurer"
 	"github.com/sirupsen/logrus"
+	"github.com/slackhq/nebula"
 	nebulaConfig "github.com/slackhq/nebula/config"
+	"github.com/slackhq/nebula/overlay"
 )
 
 func TestAlternateLighthouseUDPPort(t *testing.T) {
@@ -32,7 +37,7 @@ func TestAlternateLighthouseUDPPort(t *testing.T) {
 				return
 			}
 			static := normalizeSettingsMap(cfg.Settings["static_host_map"])
-			endpoint, ok := static[peer].([]string)
+			endpoint, ok := static[peer].([]any)
 			if !ok || len(endpoint) != 1 || endpoint[0] != tc.want {
 				t.Fatalf("lighthouse endpoint = %#v, want %s", static[peer], tc.want)
 			}
@@ -40,5 +45,26 @@ func TestAlternateLighthouseUDPPort(t *testing.T) {
 				t.Fatal("alternate port modified PKI or another peer")
 			}
 		})
+	}
+}
+
+func TestAlternateLighthouseUDPPortPassesNebulaConfigTest(t *testing.T) {
+	ca, err := tunnelcert.GenerateCA("test-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := (configurer.NebulaNode{Name: "test-client", Groups: "client"}).CreateConfig(ca.CertPEM, ca.KeyPEM, "10.70.0.42/24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Settings["lighthouse"] = map[string]any{"hosts": []any{"10.70.0.1"}}
+	cfg.Settings["static_host_map"] = map[string]any{"10.70.0.1": []any{"127.0.0.1:4242"}}
+	if err := ApplyCanaryLighthouseUDPPort(cfg, "443"); err != nil {
+		t.Fatal(err)
+	}
+	logger := logrus.New()
+	logger.SetOutput(io.Discard)
+	if _, err := nebula.Main(cfg, true, "config-test", logger, overlay.NewUserDeviceFromConfig); err != nil {
+		t.Fatal(err)
 	}
 }

@@ -297,6 +297,11 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 
 	runHostPreflight(ctx, &apiService, connectorUpdater)
 
+	// The updater uses HTTPS and must remain reachable if the overlay fails to start.
+	if shouldRunAutoUpdater(opts) && runPreBenchmarkUpdateCheck(ctx, connectorUpdater, opts.TestAutoUpdate) {
+		return nil
+	}
+
 	reportTunnelDiagnostic := func(ctx context.Context, fields map[string]any) {
 		err := apiService.SendConnectorLog(ctx, connectorLogToken, api.ConnectorLogInput{
 			Phase:            "tunnel-diagnostic",
@@ -368,10 +373,6 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 	if !tunnelConnected {
 		sendConnectorLog("error", "tunnel", "tunnel did not start", nil)
 		return errors.New("tunnel did not start")
-	}
-
-	if shouldRunAutoUpdater(opts) && runPreBenchmarkUpdateCheck(ctx, connectorUpdater, opts.TestAutoUpdate) {
-		return nil
 	}
 
 	specs := hw.FetchSpecs()

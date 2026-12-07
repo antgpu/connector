@@ -35,7 +35,9 @@ func ApplyCanaryLighthouseUDPPort(cfg *nebulaConfig.C, port string) error {
 	if err != nil || host == "" {
 		return fmt.Errorf("alternate lighthouse port requires a single valid static endpoint")
 	}
-	settings[peers[0]] = []string{net.JoinHostPort(host, port)}
+	// Nebula expects a YAML-decoded []any here. It treats a []string as one
+	// scalar and formats the entire slice as an invalid bracketed address.
+	settings[peers[0]] = []any{net.JoinHostPort(host, port)}
 	cfg.Settings["static_host_map"] = settings
 	return nil
 }
