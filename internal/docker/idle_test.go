@@ -20,6 +20,9 @@ const fixtureIdleID = "cd60673e-2495-42f8-aad7-31e936b7ecb4"
 
 func idleFixtureDocker(t *testing.T, exists bool, owner string) (*Service, *atomic.Bool, *atomic.Int32) {
 	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("idle allocation files use Linux directory sync")
+	}
 	containerID := strings.Repeat("a", 64)
 	present, removes := new(atomic.Bool), new(atomic.Int32)
 	present.Store(exists)
