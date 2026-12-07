@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -124,6 +125,7 @@ func LaunchContainer(ctx context.Context, t docker.Template) (string, error) {
 type LaunchOptions struct {
 	IdleAllocationID          string
 	BeforeCreate              func() error
+	AfterCreate               func(string) error
 	RentID                    string
 	StorageSafetyReserveBytes uint64
 }
@@ -302,6 +304,23 @@ func LaunchContainerWithOptions(ctx context.Context, t docker.Template, onProgre
 	}
 	if options.IdleAllocationID == "" {
 		ensureSSHLoopbackPortBinding(exposedPorts, portBindings)
+	} else if runtime.GOOS == "windows" {
+		port, err := nat.NewPort("tcp", labels["ai.antgpu.runtime.port"])
+		if err != nil {
+			return "", fmt.Errorf("invalid idle runtime port: %w", err)
+		}
+		var secret [32]byte
+		if _, err := rand.Read(secret[:]); err != nil {
+			return "", fmt.Errorf("generate idle runtime credential: %w", err)
+		}
+		for _, value := range env {
+			if key, _, _ := strings.Cut(value, "="); key == "ANTGPU_RUNTIME_TOKEN" {
+				return "", fmt.Errorf("Windows idle runtime credentials are assigned by the Connector")
+			}
+		}
+		env = append(env, "ANTGPU_RUNTIME_TOKEN="+base64.RawURLEncoding.EncodeToString(secret[:]))
+		exposedPorts[port] = struct{}{}
+		portBindings[port] = []nat.PortBinding{{HostIP: "127.0.0.1"}}
 	}
 
 	// 9. Настройки HostConfig
@@ -342,6 +361,15 @@ func LaunchContainerWithOptions(ctx context.Context, t docker.Template, onProgre
 			os.Remove(scriptHostPath)
 		}
 		return "", fmt.Errorf("failed to create container: %w", err)
+	}
+	if options.AfterCreate != nil {
+		if err := options.AfterCreate(resp.ID); err != nil {
+			_ = cli.ContainerRemove(context.WithoutCancel(ctx), resp.ID, container.RemoveOptions{Force: true, RemoveVolumes: true})
+			if scriptHostPath != "" {
+				_ = securefs.RemoveOwnedScript(resolveTemplateScriptsDir(), scriptHostPath)
+			}
+			return "", fmt.Errorf("record created container: %w", err)
+		}
 	}
 	if t.OnStartScript != "" && runtime.GOOS == "windows" {
 		var archive bytes.Buffer

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	protocol "github.com/antgpu/connector-protocol"
+	"github.com/antgpu/connector/internal/securefs"
 	pkgdocker "github.com/antgpu/connector/pkg/docker"
 	"github.com/docker/docker/api/types/container"
 	"github.com/docker/docker/errdefs"
@@ -41,8 +42,8 @@ type idleRecord struct {
 }
 
 func idlePath(dir, id string) (string, error) {
-	if runtime.GOOS != "linux" || dir == "" || !idleID.MatchString(id) {
-		return "", errors.New("idle workload requires a Linux Connector, state directory and UUID")
+	if dir == "" || !idleID.MatchString(id) {
+		return "", errors.New("idle workload requires a state directory and UUID")
 	}
 	return filepath.Join(dir, "idle-allocations", id+".json"), nil
 }
@@ -62,7 +63,7 @@ func readIdle(path string) (idleRecord, error) {
 
 func writeIdle(path string, state idleRecord) error {
 	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0700); err != nil {
+	if err := securefs.PrivateDir(dir); err != nil {
 		return err
 	}
 	data, err := json.Marshal(state)
@@ -80,15 +81,7 @@ func writeIdle(path string, state idleRecord) error {
 	if err = errors.Join(writeErr, syncErr, closeErr); err != nil {
 		return err
 	}
-	if err = os.Rename(file.Name(), path); err != nil {
-		return err
-	}
-	parent, err := os.Open(dir)
-	if err != nil {
-		return err
-	}
-	defer parent.Close()
-	return parent.Sync()
+	return replaceIdleRecord(file.Name(), path)
 }
 
 func lockIdleWorkload(ctx context.Context) error {
@@ -147,6 +140,9 @@ func completeIdleRelease(id string) {
 }
 
 func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Time, t protocol.Template) (string, error) {
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		return "", errors.New("idle workloads require Linux or Windows with Docker Desktop")
+	}
 	path, err := idlePath(dir, id)
 	if err != nil {
 		return "", err
@@ -206,12 +202,26 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 	if existing, err := s.idleContainer(launch, id); err != nil || existing != nil {
 		return "", errors.Join(err, ErrIdleConflict)
 	}
-	containerID, err := pkgdocker.LaunchContainerWithOptions(launch, t, nil, pkgdocker.LaunchOptions{IdleAllocationID: id, BeforeCreate: func() error {
-		if err := allowIdleCreate(launch, id); err != nil {
-			return err
-		}
-		return writeIdle(path, idleRecord{"starting", expires, ""})
-	}})
+	containerID, err := pkgdocker.LaunchContainerWithOptions(launch, t, nil, pkgdocker.LaunchOptions{
+		IdleAllocationID: id,
+		BeforeCreate: func() error {
+			// A provider workload may have started while Docker pulled the image.
+			running, err := cli.ContainerList(launch, container.ListOptions{})
+			if err != nil {
+				return err
+			}
+			if len(running) != 0 {
+				return ErrIdleConflict
+			}
+			if err := allowIdleCreate(launch, id); err != nil {
+				return err
+			}
+			return writeIdle(path, idleRecord{"starting", expires, ""})
+		},
+		AfterCreate: func(containerID string) error {
+			return writeIdle(path, idleRecord{"starting", expires, containerID})
+		},
+	})
 	if err != nil {
 		return "", err
 	}
@@ -266,7 +276,7 @@ func (s *Service) releaseIdleLocked(ctx context.Context, path, id string) error 
 	if record.Phase == "released" {
 		return nil
 	}
-	ambiguous := record.Phase == "starting" || (record.Phase == "releasing" && record.ContainerID == "unknown")
+	ambiguous := (record.Phase == "starting" && record.ContainerID == "") || record.ContainerID == "unknown"
 	if ambiguous {
 		record.ContainerID = "unknown"
 	}
@@ -301,7 +311,7 @@ func (s *Service) releaseIdleLocked(ctx context.Context, path, id string) error 
 }
 
 func (s *Service) SweepIdle(ctx context.Context, dir string) {
-	if runtime.GOOS != "linux" || dir == "" {
+	if (runtime.GOOS != "linux" && runtime.GOOS != "windows") || dir == "" {
 		return
 	}
 	ticker := time.NewTicker(5 * time.Second)

@@ -20,9 +20,6 @@ const fixtureIdleID = "cd60673e-2495-42f8-aad7-31e936b7ecb4"
 
 func idleFixtureDocker(t *testing.T, exists bool, owner string) (*Service, *atomic.Bool, *atomic.Int32) {
 	t.Helper()
-	if runtime.GOOS == "windows" {
-		t.Skip("idle allocation files use Linux directory sync")
-	}
 	containerID := strings.Repeat("a", 64)
 	present, removes := new(atomic.Bool), new(atomic.Int32)
 	present.Store(exists)
@@ -50,9 +47,18 @@ func idleFixtureDocker(t *testing.T, exists bool, owner string) (*Service, *atom
 	}}, present, removes
 }
 
+func idleFixtureDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "private")
+}
+
 func TestIdleReleasePersistsFenceBeforeAWorkloadStarts(t *testing.T) {
 	s, _, removes := idleFixtureDocker(t, false, fixtureIdleID)
-	path := filepath.Join(t.TempDir(), fixtureIdleID+".json")
+	path := filepath.Join(idleFixtureDir(t), fixtureIdleID+".json")
 	if err := s.releaseIdleLocked(t.Context(), path, fixtureIdleID); err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +73,7 @@ func TestIdleReleasePersistsFenceBeforeAWorkloadStarts(t *testing.T) {
 
 func TestIdleReleaseRemovesOnlyOwnedWorkloadAndRecovers(t *testing.T) {
 	s, present, removes := idleFixtureDocker(t, true, fixtureIdleID)
-	path := filepath.Join(t.TempDir(), fixtureIdleID+".json")
+	path := filepath.Join(idleFixtureDir(t), fixtureIdleID+".json")
 	if err := writeIdle(path, idleRecord{"starting", time.Now().Add(time.Minute), ""}); err != nil {
 		t.Fatal(err)
 	}
@@ -86,6 +92,21 @@ func TestIdleReleaseRemovesOnlyOwnedWorkloadAndRecovers(t *testing.T) {
 	}
 }
 
+func TestIdleReleaseAfterConfirmedCreateAndFailedStart(t *testing.T) {
+	s, _, removes := idleFixtureDocker(t, false, fixtureIdleID)
+	path := filepath.Join(idleFixtureDir(t), fixtureIdleID+".json")
+	if err := writeIdle(path, idleRecord{"starting", time.Now().Add(time.Minute), strings.Repeat("a", 64)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.releaseIdleLocked(t.Context(), path, fixtureIdleID); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := readIdle(path)
+	if err != nil || reopened.Phase != "released" || removes.Load() != 0 {
+		t.Fatalf("expected to release the absent, previously identified container: %+v, %v", reopened, err)
+	}
+}
+
 func TestIdleReleaseRefusesUnknownLaunchOrForeignWorkload(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -97,7 +118,7 @@ func TestIdleReleaseRefusesUnknownLaunchOrForeignWorkload(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, removes := idleFixtureDocker(t, tc.exists, tc.owner)
-			path := filepath.Join(t.TempDir(), fixtureIdleID+".json")
+			path := filepath.Join(idleFixtureDir(t), fixtureIdleID+".json")
 			if err := writeIdle(path, idleRecord{"starting", time.Now().Add(time.Minute), ""}); err != nil {
 				t.Fatal(err)
 			}
@@ -134,11 +155,11 @@ func TestIdleReleaseCancelsBeforeCreateAndFencesLateLaunch(t *testing.T) {
 }
 
 func TestIdleReleaseStillFencesStartAfterConnectorRestart(t *testing.T) {
-	if runtime.GOOS != "linux" {
-		t.Skip("idle workloads use the private Linux Docker runtime")
+	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
+		t.Skip("idle workloads require Linux or Windows with Docker Desktop")
 	}
 	s, _, removes := idleFixtureDocker(t, false, fixtureIdleID)
-	dir := t.TempDir()
+	dir := idleFixtureDir(t)
 	if err := s.ReleaseIdle(t.Context(), dir, fixtureIdleID); err != nil {
 		t.Fatal(err)
 	}

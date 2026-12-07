@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/docker/go-connections/nat"
 )
 
 type RuntimeTarget struct {
@@ -49,8 +51,25 @@ func runtimeTarget(insp container.InspectResponse) (RuntimeTarget, error) {
 	if err != nil || port < 1 || port > 65535 {
 		return target, fmt.Errorf("template runtime port is missing or invalid")
 	}
-	// Resolve only the inspected container's private interface. Runtime ports need
-	// not be published to the host or gateway. Connector runs beside its Docker daemon.
+	for _, entry := range insp.Config.Env {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		switch key {
+		case "ANTGPU_RUNTIME_TOKEN":
+			target.Token = value
+		case "ANTGPU_UNSLOTH_USERNAME":
+			target.Username = value
+		case "ANTGPU_UNSLOTH_PASSWORD":
+			target.Password = value
+		}
+	}
+	if runtime.GOOS == "windows" && insp.Config.Labels["antgpu.idle_allocation_id"] != "" {
+		target.URL, err = desktopIdleRuntimeURL(insp, port, target.Token)
+		return target, err
+	}
+	// Native Linux can dial the inspected container's private bridge directly.
 	names := make([]string, 0, len(insp.NetworkSettings.Networks))
 	for name := range insp.NetworkSettings.Networks {
 		names = append(names, name)
@@ -66,24 +85,31 @@ func runtimeTarget(insp container.InspectResponse) (RuntimeTarget, error) {
 			continue
 		}
 		target.URL = &url.URL{Scheme: "http", Host: net.JoinHostPort(ip.String(), strconv.Itoa(port))}
-		break
+		return target, nil
 	}
-	if target.URL == nil {
-		return target, fmt.Errorf("runtime container has no private network address")
+	return target, fmt.Errorf("runtime container has no private network address")
+}
+
+func desktopIdleRuntimeURL(insp container.InspectResponse, port int, token string) (*url.URL, error) {
+	id := insp.Config.Labels["antgpu.idle_allocation_id"]
+	if !idleID.MatchString(id) || insp.Name != "/antgpu-idle-"+id || insp.Config.Labels["ai.antgpu.runtime"] != "openai" || token == "" {
+		return nil, fmt.Errorf("Docker Desktop runtime requires an authenticated idle workload")
 	}
-	for _, entry := range insp.Config.Env {
-		key, value, ok := strings.Cut(entry, "=")
-		if !ok {
-			continue
+	key := nat.Port(strconv.Itoa(port) + "/tcp")
+	requested := insp.HostConfig.PortBindings[key]
+	bound := insp.NetworkSettings.Ports[key]
+	if len(insp.HostConfig.PortBindings) != 1 || len(requested) != 1 || requested[0].HostIP != "127.0.0.1" || requested[0].HostPort != "" ||
+		len(bound) != 1 || bound[0].HostIP != "127.0.0.1" {
+		return nil, fmt.Errorf("Docker Desktop idle workload requires one dynamically assigned IPv4 loopback port")
+	}
+	for other, bindings := range insp.NetworkSettings.Ports {
+		if other != key && len(bindings) != 0 {
+			return nil, fmt.Errorf("Docker Desktop idle workload binds an unexpected port")
 		}
-		switch key {
-		case "ANTGPU_RUNTIME_TOKEN":
-			target.Token = value
-		case "ANTGPU_UNSLOTH_USERNAME":
-			target.Username = value
-		case "ANTGPU_UNSLOTH_PASSWORD":
-			target.Password = value
-		}
 	}
-	return target, nil
+	hostPort, err := strconv.Atoi(bound[0].HostPort)
+	if err != nil || hostPort < 1 || hostPort > 65535 {
+		return nil, fmt.Errorf("Docker Desktop idle runtime port is invalid")
+	}
+	return &url.URL{Scheme: "http", Host: net.JoinHostPort("127.0.0.1", strconv.Itoa(hostPort))}, nil
 }
