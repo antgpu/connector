@@ -5,6 +5,12 @@ version="${1:?release version required}"
 module="$(go list -m)"
 public_key="$(tr -d '\r\n' < .github/connector-update.pub)"
 [[ "$public_key" =~ ^[A-Za-z0-9+/]{43}=$ ]] || { echo "invalid pinned public key" >&2; exit 1; }
+windows_ldflags="-s -w -X main.AppVersion=$version -X $module/internal/updater.TrustedPublicKey=$public_key"
+canary_port="${CANARY_LIGHTHOUSE_UDP_PORT:-}"
+if [[ -n "$canary_port" ]]; then
+  [[ "$canary_port" =~ ^[1-9][0-9]{0,4}$ ]] && ((canary_port <= 65535)) || { echo 'invalid canary lighthouse port' >&2; exit 1; }
+  windows_ldflags+=" -X main.canaryLighthouseUDPPort=$canary_port"
+fi
 mkdir -p "dist/$version"
 for arch in amd64 arm64; do
   CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath \
@@ -12,5 +18,5 @@ for arch in amd64 arm64; do
     -o "dist/$version/connect-linux-$arch" ./cmd/connect
 done
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath \
-  -ldflags "-s -w -X main.AppVersion=$version -X $module/internal/updater.TrustedPublicKey=$public_key" \
+  -ldflags "$windows_ldflags" \
   -o "dist/$version/connect-windows-amd64.exe" ./cmd/connect

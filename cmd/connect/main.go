@@ -32,6 +32,9 @@ import (
 
 const ListenAddr = "127.0.0.1:8099"
 
+// Set by the stage-only release workflow for an alternate-port Windows canary.
+var canaryLighthouseUDPPort string
+
 func main() {
 	opts, err := parseRuntimeOptions(os.Args[1:])
 	if err != nil {
@@ -247,6 +250,11 @@ func run(ctx context.Context, opts runtimeOptions, requestShutdown func()) error
 		}
 	}
 	connectorLogToken = apiService.MachineAuthData.MachineToken
+	if canaryLighthouseUDPPort != "" {
+		if err := api.ApplyCanaryLighthouseUDPPort(connCfg, canaryLighthouseUDPPort); err != nil {
+			sendConnectorLog("warn", "tunnel-diagnostic", "Could not apply alternate lighthouse UDP port", nil)
+		}
+	}
 	if initialConnectToken != "" {
 		sendConnectorLog("info", "enroll", "connector enrollment succeeded", nil)
 	} else {

@@ -17,6 +17,10 @@ on:
         description: Type stage-connector-release for stage, or publish-active-update for fleet
         required: true
         type: string
+      canary_lighthouse_udp_port:
+        description: Optional alternate lighthouse UDP port for a staged Windows canary
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -51,7 +55,12 @@ jobs:
           reviewers="$(gh api "repos/$REPOSITORY/environments/connector-production" --jq '[.protection_rules[] | select(.type == "required_reviewers") | .reviewers[]] | length')"
           [[ "$reviewers" -gt 0 ]] || { echo "connector-production must have required reviewers" >&2; exit 1; }
       - name: Build reviewed connector binaries
-        run: bash scripts/build-release "$VERSION"
+        env:
+          CANARY_LIGHTHOUSE_UDP_PORT: ${{ inputs.canary_lighthouse_udp_port }}
+        run: |
+          set -euo pipefail
+          [[ -z "$CANARY_LIGHTHOUSE_UDP_PORT" || "$RELEASE_MODE" == stage ]] || { echo 'The alternate lighthouse port requires stage mode' >&2; exit 1; }
+          bash scripts/build-release "$VERSION"
       - name: Sign update manifest
         env:
           CONNECTOR_SIGNING_KEY: ${{ secrets.CONNECTOR_SIGNING_KEY }}
