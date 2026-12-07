@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"log"
 	"net/http"
 	"time"
 
@@ -20,8 +21,10 @@ func (s APIService) startIdle(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid idle workload request", http.StatusBadRequest)
 		return
 	}
-	id, err := s.dockerService().StartIdle(r.Context(), s.StateDir, chi.URLParam(r, "id"), input.ExpiresAt, input.Template)
+	allocationID := chi.URLParam(r, "id")
+	id, err := s.dockerService().StartIdle(r.Context(), s.StateDir, allocationID, input.ExpiresAt, input.Template)
 	if err != nil {
+		log.Printf("idle allocation %q start failed: %v", allocationID, err)
 		http.Error(w, "idle workload start is not confirmed", http.StatusConflict)
 		return
 	}
@@ -30,7 +33,9 @@ func (s APIService) startIdle(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s APIService) releaseIdle(w http.ResponseWriter, r *http.Request) {
-	if err := s.dockerService().ReleaseIdle(r.Context(), s.StateDir, chi.URLParam(r, "id")); err != nil {
+	id := chi.URLParam(r, "id")
+	if err := s.dockerService().ReleaseIdle(r.Context(), s.StateDir, id); err != nil {
+		log.Printf("idle allocation %q release failed: %v", id, err)
 		http.Error(w, "idle workload release is not confirmed", http.StatusConflict)
 		return
 	}

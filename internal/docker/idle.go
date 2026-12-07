@@ -156,18 +156,21 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 	}
 	portText := t.DockerOptions[strings.LastIndex(t.DockerOptions, "=")+1:]
 	port, portErr := strconv.Atoi(portText)
-	if !expires.After(time.Now()) || time.Until(expires) > 60*time.Minute || !idleImage.MatchString(t.ImagePath) ||
+	if !expires.After(time.Now()) || time.Until(expires) > 60*time.Minute {
+		return "", fmt.Errorf("%w: invalid allocation expiry", ErrIdleConflict)
+	}
+	if !idleImage.MatchString(t.ImagePath) ||
 		!idleLabels.MatchString(t.DockerOptions) || portErr != nil || port < 1 || port > 65535 ||
 		!t.IsPrivate || t.VRAMRequiredGB <= 0 || len(t.Ports) != 0 || len(t.PortMappings) != 0 ||
 		(t.RuntimeKind != "" && t.RuntimeKind != protocol.TemplateRuntimeKindDocker) {
-		return "", ErrIdleConflict
+		return "", fmt.Errorf("%w: template does not meet idle workload requirements", ErrIdleConflict)
 	}
 	record, err := readIdle(path)
 	if err != nil {
 		return "", err
 	}
 	if record.Phase == "released" || record.Phase == "releasing" {
-		return "", ErrIdleConflict
+		return "", fmt.Errorf("%w: allocation is being released or already released", ErrIdleConflict)
 	}
 	// A lost launch response can be adopted by its deterministic name. An
 	// unresolved launch must never be submitted a second time.
@@ -178,7 +181,7 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 		}
 		if existing == nil || existing.State == nil || !existing.State.Running ||
 			(record.ContainerID != "" && existing.ID != record.ContainerID) || !record.Expires.Equal(expires) {
-			return "", ErrIdleConflict
+			return "", fmt.Errorf("%w: recorded launch cannot be adopted", ErrIdleConflict)
 		}
 		return existing.ID, writeIdle(path, idleRecord{"active", expires, existing.ID})
 	}
@@ -197,10 +200,10 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 		return "", err
 	}
 	if len(running) > 0 {
-		return "", ErrIdleConflict
+		return "", fmt.Errorf("%w: another Docker workload is running", ErrIdleConflict)
 	}
 	if existing, err := s.idleContainer(launch, id); err != nil || existing != nil {
-		return "", errors.Join(err, ErrIdleConflict)
+		return "", fmt.Errorf("check for existing idle container: %w", errors.Join(err, ErrIdleConflict))
 	}
 	containerID, err := pkgdocker.LaunchContainerWithOptions(launch, t, nil, pkgdocker.LaunchOptions{
 		IdleAllocationID: id,
@@ -211,7 +214,7 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 				return err
 			}
 			if len(running) != 0 {
-				return ErrIdleConflict
+				return fmt.Errorf("%w: another Docker workload started during image pull", ErrIdleConflict)
 			}
 			if err := allowIdleCreate(launch, id); err != nil {
 				return err
