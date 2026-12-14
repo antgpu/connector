@@ -140,7 +140,7 @@ func completeIdleRelease(id string) {
 	delete(idleTransitions.releasing, id)
 }
 
-func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Time, t protocol.Template, onPull func(PullProgress)) (string, error) {
+func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Time, t protocol.Template, persistWeights bool, onPull func(PullProgress)) (string, error) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return "", errors.New("idle workloads require Linux or Windows with Docker Desktop")
 	}
@@ -165,6 +165,11 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 		!t.IsPrivate || t.VRAMRequiredGB <= 0 || len(t.Ports) != 0 || len(t.PortMappings) != 0 ||
 		(t.RuntimeKind != "" && t.RuntimeKind != protocol.TemplateRuntimeKindDocker) {
 		return "", fmt.Errorf("%w: template does not meet idle workload requirements", ErrIdleConflict)
+	}
+	if persistWeights {
+		if err := validateWeightCache(t); err != nil {
+			return "", err
+		}
 	}
 	record, err := readIdle(path)
 	if err != nil {
@@ -203,7 +208,8 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 		return "", fmt.Errorf("check for existing idle container: %w", errors.Join(err, ErrIdleConflict))
 	}
 	containerID, err := pkgdocker.LaunchContainerWithOptions(launch, t, onPull, pkgdocker.LaunchOptions{
-		IdleAllocationID: id,
+		IdleAllocationID:   id,
+		PersistIdleWeights: persistWeights,
 		BeforeCreate: func() error {
 			// Recheck platform-managed workloads after the image pull.
 			if err := checkIdleManagedWorkloads(launch, cli); err != nil {

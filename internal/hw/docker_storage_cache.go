@@ -78,3 +78,17 @@ func boundedDockerStorage(hostTotal, hostFree, guestTotal, guestAvailable uint64
 	}
 	return dockerStorageSample{TotalBytes: total, FreeBytes: free, UsedBytes: total - free}, nil
 }
+
+var windowsStorageCache dockerStorageCache
+
+// Discard a pre-release sample and fence any outstanding WSL probe. A late
+// response cannot be published as a measurement of the reclaimed filesystem.
+func (c *dockerStorageCache) invalidate() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.generation++
+	c.running = false
+	c.nextAttempt = time.Time{}
+	c.sample = dockerStorageSample{}
+	c.err = nil
+}

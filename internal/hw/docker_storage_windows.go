@@ -17,7 +17,6 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-var windowsStorageCache dockerStorageCache
 var errRegistryDockerDataMissing = errors.New("Docker data disk was not found in the WSL registry")
 
 type dockerWSLRegistration struct{ name, base, diskFile string }

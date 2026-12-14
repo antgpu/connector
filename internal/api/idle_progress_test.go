@@ -64,3 +64,21 @@ func TestIdlePullReporter(t *testing.T) {
 		t.Fatal("unexpected progress sampling", calls)
 	}
 }
+
+func TestIdleCacheRequiresMachineAuthentication(t *testing.T) {
+	s := APIService{MachineAuthData: MachineAuthData{MachineToken: "fixture"}}
+	for path, handler := range map[string]http.HandlerFunc{"/idle-cache": s.discardIdleCache, "/idle-cache/check": s.checkIdleCache, "/idle-cache/prepare-rent": s.prepareIdleStorage} {
+		for _, tc := range []struct {
+			token string
+			code  int
+		}{{"", 401}, {"other", 401}, {"fixture", 400}} {
+			req := httptest.NewRequest("POST", path, strings.NewReader(`{"volume":"foreign","required_free_bytes":1}`))
+			req.Header.Set("X-Machine-Token", tc.token)
+			out := httptest.NewRecorder()
+			s.machineTokenAuthMiddleware(handler).ServeHTTP(out, req)
+			if out.Code != tc.code {
+				t.Fatalf("%s got %d want %d", path, out.Code, tc.code)
+			}
+		}
+	}
+}

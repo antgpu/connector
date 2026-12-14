@@ -129,3 +129,25 @@ func TestDockerStorageCacheRefreshesWithEarlyHeartbeat(t *testing.T) {
 		t.Fatalf("early heartbeat skipped refresh: %+v %v calls=%d", sample, err, calls.Load())
 	}
 }
+
+func TestPaidProbeInvalidatesOldStorage(t *testing.T) {
+	var c dockerStorageCache
+	now := time.Now()
+	old := func() (dockerStorageSample, error) {
+		return dockerStorageSample{FreeBytes: 10, TotalBytes: 20, ObservedAt: now}, nil
+	}
+	_, _ = c.get("daemon", now, old)
+	if got, err := waitStorageSample(t, &c, "daemon", now, old); err != nil || got.FreeBytes != 10 {
+		t.Fatal(got, err)
+	}
+	c.invalidate()
+	fresh := func() (dockerStorageSample, error) {
+		return dockerStorageSample{FreeBytes: 15, TotalBytes: 20, ObservedAt: now.Add(time.Second)}, nil
+	}
+	if _, err := c.get("daemon", now.Add(time.Second), fresh); !errors.Is(err, errDockerStoragePending) {
+		t.Fatal("reused old result", err)
+	}
+	if got, err := waitStorageSample(t, &c, "daemon", now.Add(time.Second), fresh); err != nil || got.FreeBytes != 15 {
+		t.Fatal(got, err)
+	}
+}

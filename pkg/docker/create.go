@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -123,6 +124,7 @@ func LaunchContainer(ctx context.Context, t docker.Template) (string, error) {
 // LaunchContainerWithProgress creates and starts a container while forwarding
 // Docker pull progress. The callback must return quickly.
 type LaunchOptions struct {
+	PersistIdleWeights        bool
 	IdleAllocationID          string
 	BeforeCreate              func() error
 	AfterCreate               func(string) error
@@ -189,22 +191,27 @@ func LaunchContainerWithOptions(ctx context.Context, t docker.Template, onProgre
 	// собрать большой образ (CUDA + torch — десятки гигабайт) прямо на своей
 	// машине, и тогда тянуть его через реестр бессмысленно. Так же ведёт себя
 	// временно недоступный реестр: рабочий локальный образ лучше отказа.
-	out, err := cli.ImagePull(ctx, imageName, image.PullOptions{
-		RegistryAuth: authStr,
-	})
-	if err != nil {
-		if _, inspectErr := cli.ImageInspect(ctx, imageName); inspectErr != nil {
-			return "", fmt.Errorf("failed to pull image and no local copy: %w", err)
+	cacheOnly := options.PersistIdleWeights && slices.Contains(t.EnvironmentVariables, "SWARMIND_FETCH_PILOT=cached")
+	if cacheOnly {
+		if imageInspectErr != nil {
+			return "", fmt.Errorf("cached worker image missing: %w", imageInspectErr)
 		}
-		fmt.Printf("Warning: could not pull %s (%v); using the local copy instead.\n", imageName, err)
-		out = nil
-	}
-	if out != nil {
-		defer out.Close()
-	}
-	if out != nil {
-		if err := drainPullProgress(out, onProgress); err != nil {
-			return "", err
+	} else {
+		out, err := cli.ImagePull(ctx, imageName, image.PullOptions{
+			RegistryAuth: authStr,
+		})
+		if err != nil {
+			if _, inspectErr := cli.ImageInspect(ctx, imageName); inspectErr != nil {
+				return "", fmt.Errorf("failed to pull image and no local copy: %w", err)
+			}
+			fmt.Printf("Warning: could not pull %s (%v); using the local copy instead.\n", imageName, err)
+			out = nil
+		}
+		if out != nil {
+			defer out.Close()
+			if err := drainPullProgress(out, onProgress); err != nil {
+				return "", err
+			}
 		}
 	}
 	labels["template-name"] = t.TemplateName
@@ -326,6 +333,16 @@ func LaunchContainerWithOptions(ctx context.Context, t docker.Template, onProgre
 	// 9. Настройки HostConfig
 	hostConfig.PortBindings = portBindings
 	hostConfig.Binds = binds
+	if options.PersistIdleWeights {
+		if options.IdleAllocationID == "" || options.RentID != "" || len(binds) != 0 {
+			return "", fmt.Errorf("persistent weights require a private idle launch")
+		}
+		cache, err := mountIdleCache(ctx, cli, !cacheOnly)
+		if err != nil {
+			return "", err
+		}
+		hostConfig.Mounts = append(hostConfig.Mounts, cache)
+	}
 	configureGPU(ctx, cli, hostConfig, t.VRAMRequiredGB)
 
 	// 10. Основная конфигурация контейнера

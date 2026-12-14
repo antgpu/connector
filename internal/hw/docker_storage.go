@@ -158,3 +158,32 @@ func dockerDesktopWSLDataPath() string {
 	}
 	return ""
 }
+
+// MeasureDockerStorage waits for a new filesystem probe, including both
+// sides of Docker Desktop's backing disk. Never reuse a pre-release heartbeat.
+func MeasureDockerStorage(ctx context.Context) (*DockerStorageInfo, error) {
+	start := time.Now()
+	if runtime.GOOS == "windows" {
+		windowsStorageCache.invalidate()
+	}
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		v := FetchDockerStorageHeartbeat()
+		if v.Error == "" {
+			if v.ObservedAt.Before(start) || v.TotalBytes == 0 || v.FreeBytes > v.TotalBytes {
+				return nil, fmt.Errorf("invalid fresh storage sample")
+			}
+			return v, ctx.Err()
+		}
+		if v.Error != errDockerStoragePending.Error() {
+			return nil, fmt.Errorf("fresh storage probe: %s", v.Error)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
