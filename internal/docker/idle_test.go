@@ -203,7 +203,7 @@ func TestIdleReleaseStillFencesStartAfterConnectorRestart(t *testing.T) {
 	}}
 	template := protocol.Template{IsPrivate: true, VRAMRequiredGB: 1, ImagePath: "example/fixture@sha256:" + strings.Repeat("a", 64),
 		DockerOptions: "--label ai.antgpu.runtime=openai --label ai.antgpu.runtime.port=8080"}
-	if _, err := restarted.StartIdle(t.Context(), dir, fixtureIdleID, time.Now().Add(time.Minute), template); !errors.Is(err, ErrIdleConflict) {
+	if _, err := restarted.StartIdle(t.Context(), dir, fixtureIdleID, time.Now().Add(time.Minute), template, nil); !errors.Is(err, ErrIdleConflict) {
 		t.Fatalf("released allocation accepted after restart: %v", err)
 	}
 	if removes.Load() != 0 {

@@ -140,7 +140,7 @@ func completeIdleRelease(id string) {
 	delete(idleTransitions.releasing, id)
 }
 
-func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Time, t protocol.Template) (string, error) {
+func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Time, t protocol.Template, onPull func(PullProgress)) (string, error) {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return "", errors.New("idle workloads require Linux or Windows with Docker Desktop")
 	}
@@ -202,7 +202,7 @@ func (s *Service) StartIdle(ctx context.Context, dir, id string, expires time.Ti
 	if existing, err := s.idleContainer(launch, id); err != nil || existing != nil {
 		return "", fmt.Errorf("check for existing idle container: %w", errors.Join(err, ErrIdleConflict))
 	}
-	containerID, err := pkgdocker.LaunchContainerWithOptions(launch, t, nil, pkgdocker.LaunchOptions{
+	containerID, err := pkgdocker.LaunchContainerWithOptions(launch, t, onPull, pkgdocker.LaunchOptions{
 		IdleAllocationID: id,
 		BeforeCreate: func() error {
 			// Recheck platform-managed workloads after the image pull.
